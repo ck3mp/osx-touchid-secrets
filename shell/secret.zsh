@@ -12,6 +12,10 @@ loadsecret() {
 #   withsecrets OPENAI_API_KEY -- python script.py
 alias withsecrets='secret exec'
 
+# Placeholder-only shorthand: secrets are named inline as {NAME}.
+#   ws curl -H 'Authorization: Bearer {API_TOKEN}' https://…
+alias ws='secret exec --'
+
 _secret() {
   local -a commands
   commands=(list get set delete env exec import help)

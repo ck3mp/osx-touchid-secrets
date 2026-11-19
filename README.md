@@ -38,6 +38,7 @@ withsecrets OPENAI_API_KEY -- python script.py  # only for one command
 
 # Secrets as arguments: {NAME} placeholders are replaced ({{ / }} for literal braces)
 withsecrets -- commandA --secret '{SECRET_VAR}' --usr '{SECRET_VAR_USER}'
+ws commandA --secret '{SECRET_VAR}'   # ws = withsecrets --
 ```
 
 Placeholders and env names can be combined, and all of them share one Touch ID prompt.
