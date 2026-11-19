@@ -55,3 +55,5 @@ With [direnv](https://direnv.net), a project `.envrc` can contain
 `eval "$(secret env OPENAI_API_KEY)"`.
 
 Avoid loading secrets at shell startup — every new terminal would prompt.
+
+Converting existing tools to use `secret`: see [docs/INTEGRATION.md](docs/INTEGRATION.md).
