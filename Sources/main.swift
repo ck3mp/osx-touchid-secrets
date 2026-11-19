@@ -19,7 +19,9 @@ let usage = """
       secret set NAME                      store a secret (prompts, or reads stdin)
       secret delete NAME                   delete a secret
       secret env NAME...                   print `export NAME='…'` lines for eval
-      secret exec NAME... -- CMD [ARGS]    run CMD with secrets in its environment
+      secret exec [NAME...] -- CMD [ARGS]  run CMD with NAMEs in its environment and
+                                           {NAME} placeholders in ARGS replaced
+                                           ({{ and }} for literal braces)
       secret import FILE                   import KEY=value lines from an env file
 
     """
@@ -33,10 +35,13 @@ func describe(_ status: OSStatus) -> String {
     (SecCopyErrorMessageString(status, nil) as String?) ?? "OSStatus \(status)"
 }
 
-func validate(_ name: String) {
-    let valid = name.first.map { $0 == "_" || ($0.isASCII && $0.isLetter) } == true
+func isValidName(_ name: String) -> Bool {
+    name.first.map { $0 == "_" || ($0.isASCII && $0.isLetter) } == true
         && name.allSatisfy { $0 == "_" || ($0.isASCII && ($0.isLetter || $0.isNumber)) }
-    if !valid { fail("invalid name '\(name)' (use letters, digits and underscores)") }
+}
+
+func validate(_ name: String) {
+    if !isValidName(name) { fail("invalid name '\(name)' (use letters, digits and underscores)") }
 }
 
 // MARK: - Authentication
@@ -153,6 +158,30 @@ func parseEnvFile(_ path: String) -> [(String, String)] {
     return entries
 }
 
+/// Replaces each `{NAME}` (NAME a valid secret name) with `resolve(NAME)`.
+/// `{{` and `}}` produce literal braces; other brace text (`{}`, `{a: .b}`) is left alone.
+func expandPlaceholders(_ arg: String, _ resolve: (String) -> String) -> String {
+    var result = ""
+    var i = arg.startIndex
+    while i < arg.endIndex {
+        let char = arg[i]
+        let next = arg.index(after: i)
+        if char == "{" || char == "}", next < arg.endIndex, arg[next] == char {
+            result.append(char)
+            i = arg.index(after: next)
+            continue
+        }
+        if char == "{", let close = arg[next...].firstIndex(of: "}"), isValidName(String(arg[next..<close])) {
+            result += resolve(String(arg[next..<close]))
+            i = arg.index(after: close)
+            continue
+        }
+        result.append(char)
+        i = next
+    }
+    return result
+}
+
 func shellQuote(_ value: String) -> String {
     "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
@@ -207,14 +236,25 @@ case "env":
     for name in args { print("export \(name)=\(shellQuote(read(name)))") }
 
 case "exec":
-    guard let separator = args.firstIndex(of: "--"), separator > 0, separator < args.count - 1 else {
-        fail("usage: secret exec NAME... -- CMD [ARGS]")
+    guard let separator = args.firstIndex(of: "--"), separator < args.count - 1 else {
+        fail("usage: secret exec [NAME...] -- CMD [ARGS]")
     }
-    let secretNames = Array(args[..<separator])
-    let commandLine = Array(args[(separator + 1)...])
-    secretNames.forEach(validate)
-    await authenticate("read \(secretNames.joined(separator: ", ")) for \(commandLine[0])")
-    for name in secretNames { setenv(name, read(name), 1) }
+    let envNames = Array(args[..<separator])
+    envNames.forEach(validate)
+    var placeholderNames: [String] = []
+    for arg in args[(separator + 1)...] {
+        _ = expandPlaceholders(arg) { placeholderNames.append($0); return "" }
+    }
+    var allNames: [String] = []
+    for name in envNames + placeholderNames where !allNames.contains(name) { allNames.append(name) }
+    if allNames.isEmpty { fail("no secrets requested (name them before '--' or use {NAME} placeholders)") }
+
+    let program = args[separator + 1]
+    await authenticate("read \(allNames.joined(separator: ", ")) for \(program)")
+    var values: [String: String] = [:]
+    for name in allNames { values[name] = read(name) }
+    for name in envNames { setenv(name, values[name]!, 1) }
+    let commandLine = args[(separator + 1)...].map { expandPlaceholders($0) { values[$0]! } }
     var argv = commandLine.map { strdup($0) } + [nil]
     execvp(commandLine[0], &argv)
     fail("could not run \(commandLine[0]): \(String(cString: strerror(errno)))")

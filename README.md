@@ -36,6 +36,17 @@ secret delete OPENAI_API_KEY
 loadsecret OPENAI_API_KEY GITHUB_TOKEN          # export into current shell
 withsecrets OPENAI_API_KEY -- python script.py  # only for one command
 
+# Secrets as arguments: {NAME} placeholders are replaced ({{ / }} for literal braces)
+withsecrets -- commandA --secret '{SECRET_VAR}' --usr '{SECRET_VAR_USER}'
+```
+
+Placeholders and env names can be combined, and all of them share one Touch ID prompt.
+Text in braces that isn't a valid name (`{}`, `{a: .b}`) is left untouched; an unknown
+name is an error rather than being passed through. Note that command-line arguments are
+visible to other processes running as you (`ps`), so prefer env vars when a tool supports them.
+
+```sh
+
 # Migrate an existing env file (KEY=value / export KEY=value lines):
 secret import ~/.secrets
 ```
