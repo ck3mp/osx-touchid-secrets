@@ -48,7 +48,8 @@ visible to other processes running as you (`ps`), so prefer env vars when a tool
 
 ```sh
 
-# Migrate an existing env file (KEY=value / export KEY=value lines):
+# Migrate an existing env file (KEY=value / export KEY=value lines; quotes, escapes
+# and ` #` comments follow dotenv rules, empty values are skipped):
 secret import ~/.secrets
 ```
 

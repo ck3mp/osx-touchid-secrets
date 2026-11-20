@@ -85,6 +85,16 @@ func names() -> [String] {
     return items.compactMap { $0[kSecAttrAccount as String] as? String }.sorted()
 }
 
+/// Fails before any Touch ID prompt if a requested secret doesn't exist.
+/// Listing names doesn't read secret data, so it needs no authentication.
+func requireExisting(_ requested: [String]) {
+    let stored = Set(names())
+    let missing = requested.filter { !stored.contains($0) }
+    if !missing.isEmpty {
+        fail("no secret named \(missing.map { "'\($0)'" }.joined(separator: ", "))")
+    }
+}
+
 func read(_ name: String) -> String {
     var q = query(name)
     q[kSecReturnData as String] = true
@@ -124,6 +134,10 @@ func readValue(for name: String) -> String {
         defer { memset_s(&buffer, buffer.count, 0, buffer.count) }
         guard let line = readpassphrase("Value for \(name): ", &buffer, buffer.count, RPP_REQUIRE_TTY)
         else { fail("could not read value") }
+        // readpassphrase silently truncates input that fills the buffer.
+        if strlen(line) >= buffer.count - 1 {
+            fail("value too long to type (16 KB max); pipe it in on stdin instead")
+        }
         return String(cString: line)
     }
     // Piped input may be multi-line (e.g. a private key); drop one trailing newline.
@@ -132,8 +146,44 @@ func readValue(for name: String) -> String {
     return value
 }
 
-/// Parses `KEY=value` / `export KEY=value` lines, stripping matching surrounding quotes.
-/// Never echoes values: malformed lines are reported by line number only.
+/// Parses the part of an env-file line after `=`, following dotenv conventions:
+/// 'single quotes' are literal, "double quotes" understand \n \t \r \" \\ \$ escapes,
+/// and an unquoted value ends at a ` #` comment. Text after a closing quote is ignored.
+/// Returns nil for an unterminated quote.
+func parseEnvValue(_ raw: Substring) -> String? {
+    let start = raw.drop(while: { $0 == " " || $0 == "\t" })
+    guard let quote = start.first, quote == "'" || quote == "\"" else {
+        var value = String(raw)
+        if let comment = [" #", "\t#"].compactMap({ value.range(of: $0) }).min(by: { $0.lowerBound < $1.lowerBound }) {
+            value = String(value[..<comment.lowerBound])
+        }
+        return value.trimmingCharacters(in: .whitespaces)
+    }
+    var value = ""
+    var escaped = false
+    for char in start.dropFirst() {
+        if escaped {
+            switch char {
+            case "n": value.append("\n")
+            case "t": value.append("\t")
+            case "r": value.append("\r")
+            case "\"", "\\", "$": value.append(char)
+            default: value.append("\\"); value.append(char)
+            }
+            escaped = false
+        } else if char == "\\" && quote == "\"" {
+            escaped = true
+        } else if char == quote {
+            return value
+        } else {
+            value.append(char)
+        }
+    }
+    return nil
+}
+
+/// Parses `KEY=value` / `export KEY=value` lines (see `parseEnvValue` for quoting).
+/// Never echoes values: problem lines are reported by line number only.
 func parseEnvFile(_ path: String) -> [(String, String)] {
     guard let contents = try? String(contentsOfFile: path, encoding: .utf8) else {
         fail("could not read \(path)")
@@ -148,11 +198,14 @@ func parseEnvFile(_ path: String) -> [(String, String)] {
             continue
         }
         let name = line[..<equals].trimmingCharacters(in: .whitespaces)
-        var value = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
-        if value.count >= 2, let quote = value.first, quote == "\"" || quote == "'", value.last == quote {
-            value = String(value.dropFirst().dropLast())
-        }
         validate(name)
+        guard let value = parseEnvValue(line[line.index(after: equals)...]) else {
+            fail("line \(index + 1): unterminated quote (multi-line values aren't supported; use `secret set \(name)` with stdin)")
+        }
+        if value.isEmpty {
+            FileHandle.standardError.write(Data("secret: skipping line \(index + 1): empty value\n".utf8))
+            continue
+        }
         entries.append((name, value))
     }
     return entries
@@ -210,6 +263,7 @@ case "list", "ls":
 case "get":
     requireArgs(1)
     let name = args[0]
+    requireExisting([name])
     await authenticate("read \(name)")
     let value = read(name)
     FileHandle.standardOutput.write(Data((isatty(STDOUT_FILENO) != 0 ? value + "\n" : value).utf8))
@@ -226,12 +280,14 @@ case "set":
 case "delete", "rm":
     requireArgs(1)
     let name = args[0]
+    requireExisting([name])
     await authenticate("delete \(name)")
     delete(name)
 
 case "env":
     if args.isEmpty { requireArgs(1) }
     args.forEach(validate)
+    requireExisting(args)
     await authenticate("read \(args.joined(separator: ", "))")
     for name in args { print("export \(name)=\(shellQuote(read(name)))") }
 
@@ -249,6 +305,7 @@ case "exec":
     for name in envNames + placeholderNames where !allNames.contains(name) { allNames.append(name) }
     if allNames.isEmpty { fail("no secrets requested (name them before '--' or use {NAME} placeholders)") }
 
+    requireExisting(allNames)
     let program = args[separator + 1]
     await authenticate("read \(allNames.joined(separator: ", ")) for \(program)")
     var values: [String: String] = [:]
